@@ -1,0 +1,348 @@
+/* INVADERBALL — head-to-head paddle defense. Dark sci-fi, 8-bit vibe.
+   Two players face each other across the device: slide a finger near your
+   edge to move your paddle; the ball wrecks whatever fleet it reaches. */
+(() => {
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+// ---------- players / theme ----------
+const P = [
+  { paddle:'#24e0ff', alien:'#39ff6a', dim:'#0f5c2a', glow:'rgba(36,224,255,0.35)', name:'PLAYER 1' },  // bottom
+  { paddle:'#ffb02e', alien:'#ff4fd8', dim:'#6b1f57', glow:'rgba(255,176,46,0.35)', name:'PLAYER 2' },  // top
+];
+
+// ---------- 8-bit alien sprites (11 x 8, two animation frames) ----------
+const SPRITES = [
+  [ // crab
+    ['..X.....X..','...X...X...','..XXXXXXX..','.XX.XXX.XX.','XXXXXXXXXXX','X.XXXXXXX.X','X.X.....X.X','...XX.XX...'],
+    ['..X.....X..','X..X...X..X','X.XXXXXXX.X','XXX.XXX.XXX','.XXXXXXXXX.','..XXXXXXX..','..X.....X..','.X.......X.'],
+  ],
+  [ // squid
+    ['....XXX....','..XXXXXXX..','.XXXXXXXXX.','XXX.XXX.XXX','XXXXXXXXXXX','...X...X...','..X.X.X.X..','.X.X...X.X.'],
+    ['....XXX....','..XXXXXXX..','.XXXXXXXXX.','XXX.XXX.XXX','XXXXXXXXXXX','..X.X.X.X..','.X..X.X..X.','X.X.....X.X'],
+  ],
+  [ // bug
+    ['..X.....X..','..X..X..X..','..XXXXXXX..','.XXX.X.XXX.','XXXXXXXXXXX','X.XXXXXXX.X','X.X.....X.X','..XX...XX..'],
+    ['..X.....X..','...X.X.X...','..XXXXXXX..','.XXX.X.XXX.','XXXXXXXXXXX','..XXXXXXX..','.X.X....X.X','X..XX..XX..'],
+  ],
+];
+
+// ---------- layout / state ----------
+let W = 0, H = 0, dpr = 1;
+const COLS = 6, ROWS = 3;
+const CELL = 2.4, AW = 11 * CELL, AH = 8 * CELL;   // alien pixel size
+const S = {
+  screen: 'title',            // title | countdown | play | over
+  aliens: [[], []],           // per player: {x, y, row, alive}
+  paddle: [{ x: 0, tx: 0 }, { x: 0, tx: 0 }],
+  ball: null,                 // {x, y, vx, vy, trail:[]}
+  spd: 0, count: 0, countT: 0,
+  winner: -1, t: 0, shake: 0,
+  stars: [],
+};
+const PADDLE_H = 12;
+let PADDLE_W = 90, SPD0 = 5;
+
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+  PADDLE_W = Math.max(72, Math.min(140, W * 0.2));
+  SPD0 = Math.max(4.4, H / 165);
+  // starfield (stable per size)
+  S.stars = [];
+  let seed = 12345;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 70; i++) S.stars.push({ x: rnd() * W, y: rnd() * H, r: 0.6 + rnd() * 1.4, p: rnd() * 7 });
+}
+window.addEventListener('resize', resize); resize();
+
+// geometry helpers (side 0 = bottom, side 1 = top)
+const paddleY = side => side === 0 ? H - 192 : 180;                    // paddle centre line
+const alienY = (side, row) => side === 0 ? H - 56 - row * (AH + 14) : 56 + row * (AH + 14) - AH;
+const backWallY = side => side === 0 ? H - 8 : 8;
+
+function initFleets() {
+  for (const side of [0, 1]) {
+    S.aliens[side] = [];
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+      S.aliens[side].push({ x: (c + 1) * W / (COLS + 1) - AW / 2, y: alienY(side, r), row: r, alive: true });
+    }
+  }
+}
+function aliveCount(side) { return S.aliens[side].filter(a => a.alive).length; }
+
+function startGame() {
+  initFleets();
+  S.paddle[0] = { x: W / 2, tx: W / 2 };
+  S.paddle[1] = { x: W / 2, tx: W / 2 };
+  S.winner = -1;
+  newBall();
+}
+function newBall() {
+  S.screen = 'countdown'; S.count = 3; S.countT = 0;
+  S.spd = SPD0;
+  S.ball = null;
+  sfx('count');
+}
+function launchBall() {
+  const dir = Math.random() < 0.5 ? 1 : -1;                 // 1 = toward bottom
+  const ang = (0.35 + Math.random() * 0.5) * (Math.random() < 0.5 ? 1 : -1); // radians off vertical
+  S.ball = { x: W / 2, y: H / 2, vx: Math.sin(ang) * S.spd, vy: Math.cos(ang) * S.spd * dir, trail: [] };
+  S.screen = 'play';
+  sfx('launch');
+}
+
+// ---------- input: each half of the screen drives that player's paddle ----------
+canvas.addEventListener('pointerdown', onPointer);
+canvas.addEventListener('pointermove', onPointer);
+function onPointer(e) {
+  unlock();
+  if (S.screen === 'title') { startGame(); return; }
+  if (S.screen === 'over' && e.type === 'pointerdown') { startGame(); return; }
+  if (e.buttons === 0 && e.pointerType === 'mouse' && e.type === 'pointermove') return;
+  const side = e.clientY > H / 2 ? 0 : 1;
+  S.paddle[side].tx = Math.max(PADDLE_W / 2 + 8, Math.min(W - PADDLE_W / 2 - 8, e.clientX));
+  e.preventDefault();
+}
+document.addEventListener('contextmenu', e => e.preventDefault());
+document.addEventListener('gesturestart', e => e.preventDefault());
+
+// ---------- simulation ----------
+let last = performance.now(), acc = 0;
+function tick(now) {
+  requestAnimationFrame(tick);
+  const dt = Math.min(now - last, 100); last = now;
+  acc += dt;
+  let n = 0;
+  while (acc >= 1000 / 60 && n < 3) { step(); acc -= 1000 / 60; n++; }
+  if (n === 3) acc = 0;
+  render();
+}
+function step() {
+  S.t++;
+  for (const p of S.paddle) p.x += (p.tx - p.x) * 0.45;
+  if (S.screen === 'countdown') {
+    S.countT++;
+    if (S.countT >= 45) { S.countT = 0; S.count--; if (S.count <= 0) launchBall(); else sfx('count'); }
+  }
+  if (S.screen !== 'play' || !S.ball) return;
+  const b = S.ball;
+  b.trail.unshift({ x: b.x, y: b.y });
+  if (b.trail.length > 9) b.trail.pop();
+  // sub-steps to avoid tunneling
+  for (let sub = 0; sub < 2; sub++) {
+    b.x += b.vx / 2; b.y += b.vy / 2;
+    // side walls
+    if (b.x < 13) { b.x = 13; b.vx = Math.abs(b.vx); sfx('wall'); }
+    if (b.x > W - 13) { b.x = W - 13; b.vx = -Math.abs(b.vx); sfx('wall'); }
+    // paddles
+    for (const side of [0, 1]) {
+      const py = paddleY(side), p = S.paddle[side];
+      const towards = side === 0 ? b.vy > 0 : b.vy < 0;
+      if (!towards) continue;
+      if (Math.abs(b.y - py) < 5 + PADDLE_H / 2 && Math.abs(b.x - p.x) < PADDLE_W / 2 + 5) {
+        const off = (b.x - p.x) / (PADDLE_W / 2);            // -1 .. 1
+        const vx = off * S.spd * 0.85;
+        const vy = Math.sqrt(Math.max(S.spd * S.spd - vx * vx, 1)) * (side === 0 ? -1 : 1);
+        b.vx = vx; b.vy = vy;
+        b.y = py + (side === 0 ? -1 : 1) * (5 + PADDLE_H / 2);
+        sfx('paddle');
+      }
+    }
+    // aliens (only the fleet on the half the ball is in)
+    const side = b.y > H / 2 ? 0 : 1;
+    for (const a of S.aliens[side]) {
+      if (!a.alive) continue;
+      const dx = b.x - (a.x + AW / 2), dy = b.y - (a.y + AH / 2);
+      const ox = AW / 2 + 5 - Math.abs(dx), oy = AH / 2 + 5 - Math.abs(dy);
+      if (ox > 0 && oy > 0) {
+        a.alive = false;
+        // predictable reflection off the shallower penetration axis
+        if (ox < oy) { b.vx = Math.sign(dx) * Math.abs(b.vx); b.x += Math.sign(dx) * ox; }
+        else { b.vy = Math.sign(dy) * Math.abs(b.vy); b.y += Math.sign(dy) * oy; }
+        S.spd = Math.min(S.spd * 1.025, SPD0 * 1.4);
+        const s = Math.hypot(b.vx, b.vy); b.vx *= S.spd / s; b.vy *= S.spd / s;
+        S.shake = 6;
+        sfx('zap');
+        if (aliveCount(side) === 0) { S.winner = 1 - side; S.screen = 'over'; sfx('win'); }
+        break;
+      }
+    }
+    // back walls
+    if (b.y < 8) { b.y = 8; b.vy = Math.abs(b.vy); sfx('wall'); }
+    if (b.y > H - 8) { b.y = H - 8; b.vy = -Math.abs(b.vy); sfx('wall'); }
+  }
+}
+
+// ---------- render ----------
+function px(n) { return Math.round(n) + 0.5; }
+function render() {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  let shx = 0, shy = 0;
+  if (S.shake > 0) { S.shake *= 0.85; shx = (Math.random() - 0.5) * S.shake; shy = (Math.random() - 0.5) * S.shake; if (S.shake < 0.3) S.shake = 0; }
+  ctx.fillStyle = '#04050d';
+  ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  ctx.translate(shx, shy);
+
+  // starfield
+  for (const s of S.stars) {
+    const tw = 0.35 + 0.65 * Math.abs(Math.sin(S.t * 0.01 + s.p));
+    ctx.fillStyle = `rgba(180,200,255,${0.5 * tw})`;
+    ctx.fillRect(s.x, s.y, s.r, s.r);
+  }
+  // centre line
+  ctx.strokeStyle = 'rgba(120,140,200,0.25)'; ctx.lineWidth = 2; ctx.setLineDash([8, 10]);
+  ctx.beginPath(); ctx.moveTo(14, px(H / 2)); ctx.lineTo(W - 14, px(H / 2)); ctx.stroke();
+  ctx.setLineDash([]);
+  // side walls
+  ctx.fillStyle = 'rgba(120,140,200,0.18)';
+  ctx.fillRect(6, 0, 3, H); ctx.fillRect(W - 9, 0, 3, H);
+
+  // fleets
+  const frame = Math.floor(S.t / 28) % 2;
+  for (const side of [0, 1]) {
+    for (const a of S.aliens[side]) {
+      if (!a.alive) continue;
+      drawAlien(a.x, a.y, SPRITES[a.row % 3][frame], P[side].alien, side === 1);
+    }
+  }
+  // paddles
+  for (const side of [0, 1]) {
+    const p = S.paddle[side], py = paddleY(side);
+    ctx.fillStyle = P[side].glow;
+    ctx.fillRect(p.x - PADDLE_W / 2 - 4, py - PADDLE_H / 2 - 4, PADDLE_W + 8, PADDLE_H + 8);
+    ctx.fillStyle = P[side].paddle;
+    ctx.fillRect(p.x - PADDLE_W / 2, py - PADDLE_H / 2, PADDLE_W, PADDLE_H);
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillRect(p.x - PADDLE_W / 2, py - PADDLE_H / 2, PADDLE_W, 3);
+  }
+  // ball + trail
+  if (S.ball) {
+    S.ball.trail.forEach((t, i) => {
+      const a = (1 - i / 9) * 0.35;
+      ctx.fillStyle = `rgba(200,230,255,${a})`;
+      const r = 5 - i * 0.4;
+      ctx.fillRect(t.x - r, t.y - r, r * 2, r * 2);
+    });
+    ctx.fillStyle = '#eaf6ff';
+    ctx.fillRect(S.ball.x - 5, S.ball.y - 5, 10, 10);
+    ctx.fillStyle = 'rgba(140,220,255,0.9)';
+    ctx.fillRect(S.ball.x - 5, S.ball.y - 5, 4, 4);
+  }
+  // HUD: fleet counts near each player's edge
+  ctx.font = '11px "Press Start 2P", monospace';
+  ctx.fillStyle = P[0].alien; ctx.textAlign = 'left';
+  ctx.fillText('FLEET ' + aliveCount(0), 16, H - 16);
+  ctx.save();
+  ctx.translate(W - 16, 16); ctx.rotate(Math.PI);
+  ctx.fillStyle = P[1].alien;
+  ctx.fillText('FLEET ' + aliveCount(1), 0, -6);
+  ctx.restore();
+
+  // countdown
+  if (S.screen === 'countdown') {
+    bothWays(() => {
+      ctx.font = '34px "Press Start 2P", monospace'; ctx.textAlign = 'center';
+      ctx.fillStyle = '#eaf6ff';
+      ctx.fillText(String(S.count), 0, 12);
+    }, Math.min(H * 0.14, 120));
+  }
+  if (S.screen === 'title') {
+    bothWays(() => {
+      ctx.textAlign = 'center';
+      ctx.font = '24px "Press Start 2P", monospace';
+      ctx.fillStyle = '#39ff6a'; ctx.fillText('INVADER', -72, 0);
+      ctx.fillStyle = '#ff4fd8'; ctx.fillText('BALL', 88, 0);
+      ctx.font = '10px "Press Start 2P", monospace';
+      ctx.fillStyle = '#8fa3d9';
+      ctx.fillText('DEFEND YOUR FLEET', 0, 30);
+      if (Math.floor(S.t / 30) % 2) { ctx.fillStyle = '#eaf6ff'; ctx.fillText('TAP TO START', 0, 58); }
+    }, Math.min(H * 0.16, 150));
+  }
+  if (S.screen === 'over') {
+    bothWays(() => {
+      ctx.textAlign = 'center';
+      ctx.font = '20px "Press Start 2P", monospace';
+      ctx.fillStyle = P[S.winner].paddle;
+      ctx.fillText(P[S.winner].name + ' WINS', 0, 0);
+      if (Math.floor(S.t / 30) % 2) {
+        ctx.font = '10px "Press Start 2P", monospace';
+        ctx.fillStyle = '#eaf6ff'; ctx.fillText('TAP TO REMATCH', 0, 34);
+      }
+    }, Math.min(H * 0.17, 160));
+  }
+  ctx.restore();
+
+  // scanlines + vignette
+  ctx.fillStyle = 'rgba(0,0,0,0.16)';
+  for (let y = 0; y < H; y += 3) ctx.fillRect(0, y, W, 1);
+  const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.45, W / 2, H / 2, Math.max(W, H) * 0.75);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.5)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+}
+// draw a message right-side-up for the bottom player AND rotated for the top
+// player, mirrored about the centre line so the copies never overlap
+function bothWays(draw, dist) {
+  ctx.save(); ctx.translate(W / 2, H / 2 + dist); draw(); ctx.restore();
+  ctx.save(); ctx.translate(W / 2, H / 2 - dist); ctx.rotate(Math.PI); draw(); ctx.restore();
+}
+function drawAlien(x, y, rows, color, flip) {
+  ctx.save();
+  ctx.translate(x + AW / 2, y + AH / 2);
+  if (flip) ctx.rotate(Math.PI);
+  ctx.fillStyle = color;
+  for (let r = 0; r < 8; r++) for (let c = 0; c < 11; c++) {
+    if (rows[r][c] === 'X') ctx.fillRect(-AW / 2 + c * CELL, -AH / 2 + r * CELL, CELL + 0.5, CELL + 0.5);
+  }
+  ctx.restore();
+}
+
+// ---------- 8-bit audio ----------
+let actx = null;
+function unlock() {
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.state === 'suspended') actx.resume();
+  } catch {}
+}
+function blip(f0, f1, t0, dur, vol) {
+  if (!actx) return;
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = 'square';
+  const t = actx.currentTime + t0;
+  o.frequency.setValueAtTime(f0, t);
+  o.frequency.exponentialRampToValueAtTime(Math.max(f1, 1), t + dur);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(actx.destination);
+  o.start(t); o.stop(t + dur + 0.02);
+}
+function sfx(kind) {
+  if (kind === 'wall') blip(200, 160, 0, 0.05, 0.08);
+  else if (kind === 'paddle') blip(420, 520, 0, 0.06, 0.1);
+  else if (kind === 'zap') { blip(900, 90, 0, 0.16, 0.14); blip(1400, 200, 0.02, 0.1, 0.08); }
+  else if (kind === 'count') blip(660, 660, 0, 0.07, 0.09);
+  else if (kind === 'launch') blip(330, 880, 0, 0.12, 0.1);
+  else if (kind === 'win') [523, 659, 784, 1047].forEach((f, i) => blip(f, f, i * 0.12, 0.12, 0.1));
+}
+
+// populate the arena behind the title screen
+initFleets();
+S.paddle[0] = { x: W / 2, tx: W / 2 };
+S.paddle[1] = { x: W / 2, tx: W / 2 };
+
+requestAnimationFrame(tick);
+
+// test hooks
+window.__g = {
+  S,
+  start: startGame,
+  setBall(x, y, vx, vy) { S.screen = 'play'; S.ball = { x, y, vx, vy, trail: [] }; },
+  paddle(side, x) { S.paddle[side].tx = x; },
+  count: aliveCount,
+};
+})();
