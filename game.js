@@ -304,16 +304,42 @@ function render() {
     }, Math.min(H * 0.14, 120));
   }
   if (S.screen === 'title') {
-    bothWays(() => {
+    // scrim so the explainer reads over the arena
+    ctx.fillStyle = 'rgba(4,5,13,0.84)';
+    ctx.fillRect(-20, -20, W + 40, H + 40);
+    const fs = W < 360 ? 7 : 8;                              // rules font, shrunk for narrow phones
+    const rowH = H < 620 ? 20 : 24;                          // rules row pitch, shrunk for short phones
+    const RULES = [
+      ['slide', 'SLIDE TO MOVE YOUR PADDLE'],
+      ['zap',   'BALL ZAPS ALIENS AND REBOUNDS'],
+      ['fast',  'EACH ZAP: BALL SPEEDS UP'],
+      ['edge',  'PADDLE EDGE = ANGLED SHOT'],
+      ['wall',  'MISS = REBOUND THRU YOUR FLEET'],
+    ];
+    const half = (22 + Math.max(...RULES.map(r => r[1].length)) * fs) / 2;
+    bothWays(() => {                                        // full explainer, one copy per player
       ctx.textAlign = 'center';
       ctx.font = '24px "Press Start 2P", monospace';
-      ctx.fillStyle = '#39ff6a'; ctx.fillText('INVADER', -72, 0);
-      ctx.fillStyle = '#ff4fd8'; ctx.fillText('BALL', 88, 0);
-      ctx.font = '10px "Press Start 2P", monospace';
-      ctx.fillStyle = '#8fa3d9';
-      ctx.fillText('DEFEND YOUR FLEET', 0, 30);
-      if (Math.floor(S.t / 30) % 2) { ctx.fillStyle = '#eaf6ff'; ctx.fillText('TAP TO START', 0, 58); }
-    }, Math.min(H * 0.16, 150));
+      ctx.fillStyle = '#39ff6a'; ctx.fillText('INVADER', -72, 24);
+      ctx.fillStyle = '#ff4fd8'; ctx.fillText('BALL', 88, 24);
+      ctx.font = '9px "Press Start 2P", monospace';
+      ctx.fillStyle = '#eaf6ff';
+      ctx.fillText('LAST FLEET STANDING WINS', 0, 50);
+      ctx.font = fs + 'px "Press Start 2P", monospace';
+      ctx.textAlign = 'left';
+      RULES.forEach(([icon, text], i) => {
+        const y = 78 + i * rowH;
+        drawRuleIcon(icon, -half, y);
+        ctx.fillStyle = '#8fa3d9';
+        ctx.fillText(text, -half + 22, y + 4);
+      });
+      if (Math.floor(S.t / 30) % 2) {
+        ctx.textAlign = 'center';
+        ctx.font = '10px "Press Start 2P", monospace';
+        ctx.fillStyle = '#eaf6ff';
+        ctx.fillText('TAP TO START', 0, 78 + RULES.length * rowH + 10);
+      }
+    }, 12);
   }
   if (S.screen === 'over') {
     bothWays(() => {
@@ -341,6 +367,29 @@ function render() {
 function bothWays(draw, dist) {
   ctx.save(); ctx.translate(W / 2, H / 2 + dist); draw(); ctx.restore();
   ctx.save(); ctx.translate(W / 2, H / 2 - dist); ctx.rotate(Math.PI); draw(); ctx.restore();
+}
+// tiny 8-bit icons for the title-screen rules (x = left edge, y = row centre)
+function drawRuleIcon(kind, x, y) {
+  const dot = (c, dx, dy, w = 2, h = 2) => { ctx.fillStyle = c; ctx.fillRect(x + dx, y + dy, w, h); };
+  if (kind === 'slide') {
+    dot('#eaf6ff', 0, -1); dot('#eaf6ff', 15, -1);           // side-to-side nubs
+    dot('#24e0ff', 3, -2, 11, 4);                            // the paddle
+  } else if (kind === 'zap') {
+    const spr = SPRITES[0][0];                               // mini crab
+    ctx.fillStyle = '#39ff6a';
+    for (let r = 0; r < 8; r++) for (let c = 0; c < 11; c++)
+      if (spr[r][c] === 'X') ctx.fillRect(x + c * 1.5, y - 6 + r * 1.5, 1.9, 1.9);
+  } else if (kind === 'fast') {
+    dot('rgba(200,230,255,0.25)', 0, -1, 3, 3);              // fading trail...
+    dot('rgba(200,230,255,0.5)', 5, -1, 3, 3);
+    dot('#eaf6ff', 10, -3, 6, 6);                            // ...behind the ball
+  } else if (kind === 'edge') {
+    dot('#ffb02e', 0, 3, 11, 4);                             // paddle
+    dot('#eaf6ff', 8, -1); dot('#eaf6ff', 11, -4); dot('#eaf6ff', 14, -7); // ball off the edge
+  } else if (kind === 'wall') {
+    dot('rgba(120,140,200,0.9)', 14, -7, 3, 14);             // the back wall
+    dot('#eaf6ff', 10, -5); dot('#eaf6ff', 6, -2); dot('#eaf6ff', 10, 1);  // in-and-out bounce
+  }
 }
 function drawAlien(x, y, rows, color, flip) {
   ctx.save();
