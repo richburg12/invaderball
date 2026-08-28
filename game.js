@@ -43,6 +43,22 @@ const S = {
 const PADDLE_H = 12;
 let PADDLE_W = 90, SPD0 = 5;
 
+// ---------- AI opponent (solo test mode: add ?ai=1 to the URL) ----------
+// The AI plays the top paddle through the same tx pathway a touch uses,
+// sliding its "thumb" at a capped speed — no teleporting.
+const AI_ON = new URLSearchParams(location.search).get('ai') === '1';
+const AI = {
+  SPEED: 8,          // max px/tick the AI slides its thumb target (a human sweeps faster)
+  REACT: 11,         // reaction delay in ticks (~180ms) once the ball turns its way
+  REACT_JITTER: 8,   // extra random reaction ticks
+  ERR_BASE: 8,       // minimum aim error in px, rolled fresh each approach
+  ERR_DIST: 0.09,    // extra aim error per px of ball distance when it reacts
+  WHIFF: 0.22,       // chance per approach to badly misjudge, so rallies stay winnable
+  IDLE: 0.35,        // fraction of the ball's x-offset it shadows while the ball moves away
+};
+const ai = { toward: false, wait: 0, err: 0 };
+if (AI_ON) P[1].name = 'THE AI';
+
 function resize() {
   dpr = Math.min(window.devicePixelRatio || 1, 2.5);
   W = window.innerWidth; H = window.innerHeight;
@@ -103,6 +119,7 @@ function onPointer(e) {
   if (S.screen === 'over' && e.type === 'pointerdown') { startGame(); return; }
   if (e.buttons === 0 && e.pointerType === 'mouse' && e.type === 'pointermove') return;
   const side = e.clientY > H / 2 ? 0 : 1;
+  if (AI_ON && side === 1) return;                          // the AI owns the far paddle
   S.paddle[side].tx = Math.max(PADDLE_W / 2 + 8, Math.min(W - PADDLE_W / 2 - 8, e.clientX));
   e.preventDefault();
 }
@@ -120,8 +137,39 @@ function tick(now) {
   if (n === 3) acc = 0;
   render();
 }
+// where the ball will cross the AI paddle line, with wall bounces folded in
+function predictX(b) {
+  const t = (b.y - paddleY(1)) / -b.vy;                     // ticks until arrival (vy < 0)
+  const span = W - 26;                                      // ball centre travels 13 .. W-13
+  let x = (b.x - 13 + b.vx * t) % (2 * span);
+  if (x < 0) x += 2 * span;
+  if (x > span) x = 2 * span - x;
+  return x + 13;
+}
+function aiStep() {
+  const p = S.paddle[1];
+  const b = S.screen === 'play' ? S.ball : null;
+  let want = W / 2;
+  if (b) {
+    const toward = b.vy < 0;
+    if (toward && !ai.toward) {                             // ball just turned this way: react like a human
+      ai.wait = AI.REACT + Math.floor(Math.random() * AI.REACT_JITTER);
+      ai.err = (Math.random() * 2 - 1) * (AI.ERR_BASE + (b.y - paddleY(1)) * AI.ERR_DIST);
+      if (Math.random() < AI.WHIFF) ai.err = (Math.random() < 0.5 ? -1 : 1) * PADDLE_W * (0.8 + Math.random() * 0.8);
+    }
+    ai.toward = toward;
+    if (toward) {
+      if (ai.wait > 0) { ai.wait--; want = p.tx; }          // still reacting: hold position
+      else want = predictX(b) + ai.err;
+    } else want = W / 2 + (b.x - W / 2) * AI.IDLE;          // loosely shadow while it's away
+  } else ai.toward = false;
+  const lo = PADDLE_W / 2 + 8, hi = W - PADDLE_W / 2 - 8;   // same clamp a touch gets
+  want = Math.max(lo, Math.min(hi, want));
+  p.tx = Math.max(lo, Math.min(hi, p.tx + Math.max(-AI.SPEED, Math.min(AI.SPEED, want - p.tx))));
+}
 function step() {
   S.t++;
+  if (AI_ON) aiStep();
   for (const p of S.paddle) p.x += (p.tx - p.x) * 0.45;
   if (S.screen === 'countdown') {
     S.countT++;
@@ -241,6 +289,11 @@ function render() {
   ctx.fillStyle = P[1].alien;
   ctx.fillText('FLEET ' + aliveCount(1), 0, -6);
   ctx.restore();
+  if (AI_ON) {
+    ctx.font = '9px "Press Start 2P", monospace';
+    ctx.fillStyle = 'rgba(143,163,217,0.8)'; ctx.textAlign = 'right';
+    ctx.fillText('VS AI', W - 16, H / 2 + 26);
+  }
 
   // countdown
   if (S.screen === 'countdown') {
@@ -344,5 +397,7 @@ window.__g = {
   setBall(x, y, vx, vy) { S.screen = 'play'; S.ball = { x, y, vx, vy, trail: [] }; },
   paddle(side, x) { S.paddle[side].tx = x; },
   count: aliveCount,
+  step,
+  AI,
 };
 })();
