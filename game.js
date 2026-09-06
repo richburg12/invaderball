@@ -28,7 +28,14 @@ const SPRITES = [
 ];
 
 // ---------- layout / state ----------
+// W/H is the PLAYFIELD (game world) — every gameplay number derives from it.
+// On phones it equals the viewport; on squarer screens (iPads) the aspect is
+// clamped to the phone range the tuning assumes and the field sits centered
+// inside a prerendered arcade-cabinet bezel.
 let W = 0, H = 0, dpr = 1;
+let VW = 0, VH = 0, OX = 0, OY = 0;      // viewport size + playfield offset
+const AR_MIN = 0.42, AR_MAX = 0.60;      // real-phone W/H range (21:9 .. iPhone-in-Safari)
+let bezel = null;                        // prerendered bezel canvas (null on phones)
 const COLS = 6, ROWS = 3;
 const CELL = 2.4, AW = 11 * CELL, AH = 8 * CELL;   // alien pixel size
 const S = {
@@ -61,9 +68,15 @@ if (AI_ON) P[1].name = 'THE AI';
 
 function resize() {
   dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-  W = window.innerWidth; H = window.innerHeight;
-  canvas.width = W * dpr; canvas.height = H * dpr;
-  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+  VW = window.innerWidth; VH = window.innerHeight;
+  // clamp the playfield to phone aspect; inside the range this is a no-op,
+  // so phone behavior is pixel-identical to the unclamped game
+  W = VW; H = VH;
+  if (VW / VH > AR_MAX) W = Math.round(VH * AR_MAX);
+  else if (VW / VH < AR_MIN) H = Math.round(VW / AR_MIN);
+  OX = Math.round((VW - W) / 2); OY = Math.round((VH - H) / 2);
+  canvas.width = VW * dpr; canvas.height = VH * dpr;
+  canvas.style.width = VW + 'px'; canvas.style.height = VH + 'px';
   PADDLE_W = Math.max(72, Math.min(140, W * 0.2));
   SPD0 = Math.max(4.4, H / 165);
   // starfield (stable per size)
@@ -71,8 +84,62 @@ function resize() {
   let seed = 12345;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   for (let i = 0; i < 70; i++) S.stars.push({ x: rnd() * W, y: rnd() * H, r: 0.6 + rnd() * 1.4, p: rnd() * 7 });
+  buildBezel();
 }
 window.addEventListener('resize', resize); resize();
+
+// ---------- arcade-cabinet bezel (only exists when the screen is squarer
+// than a phone): deep space continuing outward past the playfield, faint
+// alien silhouettes, scanlines + vignette, and a glowing screen frame with
+// player-colored corner ticks. Prerendered once per resize — one drawImage
+// per frame. Phones (no margins) skip all of it.
+function buildBezel() {
+  if (!OX && !OY) { bezel = null; return; }
+  bezel = document.createElement('canvas');
+  bezel.width = VW * dpr; bezel.height = VH * dpr;
+  const b = bezel.getContext('2d');
+  b.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // deep space, a shade darker than the playfield so the screen glows
+  b.fillStyle = '#020308'; b.fillRect(0, 0, VW, VH);
+  let seed = 987654;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 170; i++) {
+    b.fillStyle = `rgba(180,200,255,${0.08 + rnd() * 0.3})`;
+    const r = 0.5 + rnd() * 1.4;
+    b.fillRect(rnd() * VW, rnd() * VH, r, r);
+  }
+  // ghost fleets drifting far out in the dark (the field paints over the centre)
+  for (let i = 0; i < 9; i++) {
+    const spr = SPRITES[i % 3][i % 2], cell = 1.6 + rnd() * 2.6;
+    const x = rnd() * (VW - 11 * cell), y = rnd() * (VH - 8 * cell);
+    b.fillStyle = `rgba(100,120,170,${0.05 + rnd() * 0.08})`;
+    for (let r = 0; r < 8; r++) for (let c = 0; c < 11; c++)
+      if (spr[r][c] === 'X') b.fillRect(x + c * cell, y + r * cell, cell + 0.5, cell + 0.5);
+  }
+  // cabinet glass: scanlines + vignette matching the playfield's treatment
+  b.fillStyle = 'rgba(0,0,0,0.16)';
+  for (let y = 0; y < VH; y += 3) b.fillRect(0, y, VW, 1);
+  const vg = b.createRadialGradient(VW / 2, VH / 2, Math.min(VW, VH) * 0.45, VW / 2, VH / 2, Math.max(VW, VH) * 0.75);
+  vg.addColorStop(0, 'rgba(0,0,0,0.08)'); vg.addColorStop(1, 'rgba(0,0,0,0.6)');
+  b.fillStyle = vg; b.fillRect(0, 0, VW, VH);
+  // recessed screen frame: soft outer glow + hard inner edge
+  b.strokeStyle = 'rgba(60,80,140,0.35)'; b.lineWidth = 10;
+  b.strokeRect(OX - 7, OY - 7, W + 14, H + 14);
+  b.strokeStyle = 'rgba(140,160,220,0.55)'; b.lineWidth = 2;
+  b.strokeRect(OX - 3, OY - 3, W + 6, H + 6);
+  // corner brackets in the player colors — doubles as an orientation cue
+  // (P2 orange at top, P1 cyan at bottom)
+  const arm = 24, th = 4;
+  const bracket = (cx, cy, dx, dy, col) => {
+    b.fillStyle = col;
+    b.fillRect(dx > 0 ? cx : cx - arm, dy > 0 ? cy : cy - th, arm, th);
+    b.fillRect(dx > 0 ? cx : cx - th, dy > 0 ? cy : cy - arm, th, arm);
+  };
+  bracket(OX - 9, OY - 9, 1, 1, P[1].paddle);
+  bracket(OX + W + 9, OY - 9, -1, 1, P[1].paddle);
+  bracket(OX - 9, OY + H + 9, 1, -1, P[0].paddle);
+  bracket(OX + W + 9, OY + H + 9, -1, -1, P[0].paddle);
+}
 
 // geometry helpers (side 0 = bottom, side 1 = top)
 const paddleY = side => side === 0 ? H - 192 : 180;                    // paddle centre line
@@ -118,9 +185,11 @@ function onPointer(e) {
   if (S.screen === 'title') { startGame(); return; }
   if (S.screen === 'over' && e.type === 'pointerdown') { startGame(); return; }
   if (e.buttons === 0 && e.pointerType === 'mouse' && e.type === 'pointermove') return;
-  const side = e.clientY > H / 2 ? 0 : 1;
+  // map viewport touches into the playfield rect — bezel touches still steer
+  const x = e.clientX - OX, y = e.clientY - OY;
+  const side = y > H / 2 ? 0 : 1;
   if (AI_ON && side === 1) return;                          // the AI owns the far paddle
-  S.paddle[side].tx = Math.max(PADDLE_W / 2 + 8, Math.min(W - PADDLE_W / 2 - 8, e.clientX));
+  S.paddle[side].tx = Math.max(PADDLE_W / 2 + 8, Math.min(W - PADDLE_W / 2 - 8, x));
   e.preventDefault();
 }
 document.addEventListener('contextmenu', e => e.preventDefault());
@@ -228,6 +297,10 @@ function step() {
 function px(n) { return Math.round(n) + 0.5; }
 function render() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (bezel) ctx.drawImage(bezel, 0, 0, VW, VH);
+  ctx.save();
+  if (OX || OY) { ctx.beginPath(); ctx.rect(OX, OY, W, H); ctx.clip(); }  // shake stays on-screen
+  ctx.translate(OX, OY);                       // everything below is playfield coords
   let shx = 0, shy = 0;
   if (S.shake > 0) { S.shake *= 0.85; shx = (Math.random() - 0.5) * S.shake; shy = (Math.random() - 0.5) * S.shake; if (S.shake < 0.3) S.shake = 0; }
   ctx.fillStyle = '#04050d';
@@ -382,6 +455,7 @@ function render() {
   const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.45, W / 2, H / 2, Math.max(W, H) * 0.75);
   vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.5)');
   ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+  ctx.restore();                               // leave playfield coords
 }
 // draw a message right-side-up for the bottom player AND rotated for the top
 // player, mirrored about the centre line so the copies never overlap
@@ -475,5 +549,7 @@ window.__g = {
   count: aliveCount,
   step,
   AI,
+  geom() { return { W, H, VW, VH, OX, OY, PADDLE_W, SPD0, bezel: !!bezel }; },
+  pointer: onPointer,
 };
 })();

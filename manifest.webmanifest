@@ -1,0 +1,15 @@
+{
+  "name": "INVADERBALL",
+  "short_name": "INVADERBALL",
+  "description": "2 players. 2 fleets. 1 ball. Head-to-head paddle defense — lay the device flat between you.",
+  "start_url": ".",
+  "scope": ".",
+  "display": "fullscreen",
+  "orientation": "portrait",
+  "background_color": "#04050d",
+  "theme_color": "#04050d",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}
